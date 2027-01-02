@@ -73,6 +73,7 @@ static void _client_conn(int sd, short args, void *cbdata)
     gid_t egid, runas_gid;
     pid_t pid;
     bool singleton = false;
+    bool uid_given = false, gid_given = false;
     PRTE_HIDE_UNUSED_PARAMS(sd, args);
 
     PMIX_ACQUIRE_OBJECT(cd);
@@ -149,6 +150,7 @@ static void _client_conn(int sd, short args, void *cbdata)
                 PMIX_ERROR_LOG(rc);
                 goto complete;
             }
+            uid_given = true;
             continue;
         }
         if (PMIx_Check_key(cd->info[n].key, PMIX_GRPID)) {
@@ -162,6 +164,7 @@ static void _client_conn(int sd, short args, void *cbdata)
                 PMIX_ERROR_LOG(rc);
                 goto complete;
             }
+            gid_given = true;
             continue;
         }
         if (PMIx_Check_key(cd->info[n].key, PMIX_PROC_PID)) {
@@ -182,6 +185,18 @@ static void _client_conn(int sd, short args, void *cbdata)
             }
             continue;
         }
+    }
+
+    /* The PMIx server names the user and group of every client. One it did
+     * not name them for has not been checked, so it is not accepted - as
+     * with a tool (_toolconn) */
+    if (!uid_given || !gid_given) {
+        pmix_output_verbose(2, prte_pmix_server_globals.output,
+                            "%s refusing client %s: its connection names no %s",
+                            PRTE_NAME_PRINT(PRTE_PROC_MY_NAME), PRTE_NAME_PRINT(&cd->proc),
+                            uid_given ? "group" : "user");
+        rc = PMIX_ERR_NO_PERMISSIONS;
+        goto complete;
     }
 
     /* a job a tool has connected in is a job of tools until it ends */
@@ -737,11 +752,12 @@ static void _toolconn(int sd, short args, void *cbdata)
     }
 
     if (prte_pmix_server_globals.no_foreign_tools) {
-        // the PMIx "uid" is the effective uid of the tool,
-        // so compare it to our effective  uid
+        /* The PMIx "uid" is the effective uid of the tool, so compare it
+         * to our effective uid. This check is needed: PMIx refuses the
+         * tools of other users when we tell it to, but it always accepts
+         * root's, so this is all that refuses root's tools on another
+         * user's DVM */
         if (cd->uid != prte_process_info.euid) {
-            // this should be handled by the PMIx library,
-            // but we back it up here just to be safe
             xrc = PMIX_ERR_NOT_SUPPORTED;
         }
     }

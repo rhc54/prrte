@@ -4743,25 +4743,42 @@ static void client_answer(pmix_status_t status, void *cbdata)
     client_answered = true;
 }
 
-/* Announce the client proc, connected from pid, as the PMIx server does, and
- * return what it is told */
-static pmix_status_t connect_client(const pmix_proc_t *proc, void *object, pid_t pid)
+/* Announce the client proc, connected from pid as the user and group given,
+ * as the PMIx server does, and return what it is told. A NULL user or group
+ * is one the announcement leaves out */
+static pmix_status_t connect_client_as(const pmix_proc_t *proc, void *object, pid_t pid,
+                                       const uint32_t *uid, const uint32_t *gid)
 {
     pmix_info_t info[3];
-    uint32_t uid = (uint32_t) prte_process_info.euid;
-    uint32_t gid = (uint32_t) prte_process_info.egid;
-    pmix_status_t rc;
-    int spins;
+    size_t n = 0;
+    pmix_status_t rc = PMIX_SUCCESS;
+    int spins = 0;
 
-    PMIX_INFO_LOAD(&info[0], PMIX_USERID, &uid, PMIX_UINT32);
-    PMIX_INFO_LOAD(&info[1], PMIX_GRPID, &gid, PMIX_UINT32);
-    PMIX_INFO_LOAD(&info[2], PMIX_PROC_PID, &pid, PMIX_PID);
+    if (NULL != uid) {
+        PMIX_INFO_LOAD(&info[n], PMIX_USERID, uid, PMIX_UINT32);
+        n++;
+    }
+    if (NULL != gid) {
+        PMIX_INFO_LOAD(&info[n], PMIX_GRPID, gid, PMIX_UINT32);
+        n++;
+    }
+    PMIX_INFO_LOAD(&info[n], PMIX_PROC_PID, &pid, PMIX_PID);
+    n++;
     client_answered = false;
-    rc = pmix_server_client_connected2_fn(proc, object, info, 3, client_answer, NULL);
+    rc = pmix_server_client_connected2_fn(proc, object, info, n, client_answer, NULL);
     for (spins = 0; PMIX_SUCCESS == rc && !client_answered && spins < 1000; spins++) {
         prte_event_loop(prte_event_base, PRTE_EVLOOP_ONCE | PRTE_EVLOOP_NONBLOCK);
     }
     return (PMIX_SUCCESS != rc) ? rc : (client_answered ? client_status : PMIX_ERR_TIMEOUT);
+}
+
+/* ...as our own user and group */
+static pmix_status_t connect_client(const pmix_proc_t *proc, void *object, pid_t pid)
+{
+    uint32_t uid = (uint32_t) prte_process_info.euid;
+    uint32_t gid = (uint32_t) prte_process_info.egid;
+
+    return connect_client_as(proc, object, pid, &uid, &gid);
 }
 
 static void tool_answer(pmix_status_t status, pmix_proc_t *proc, void *cbdata)
@@ -4810,6 +4827,8 @@ static int test_client_pid(void)
     pmix_list_t saved_users = prte_pmix_server_globals.users;
     prte_proc_type_t saved_type = prte_process_info.proc_type;
     pid_t parent = getppid(), self = getpid();
+    uint32_t uid = (uint32_t) prte_process_info.euid, other_uid = uid + 1;
+    uint32_t gid = (uint32_t) prte_process_info.egid, other_gid = gid + 1;
     int n;
 
     if (NULL == prte_job_data) {
@@ -4849,6 +4868,15 @@ static int test_client_pid(void)
     proc->pid = self;
     CHECK("client-pid/another-refused",
           PMIX_ERR_NOT_SUPPORTED == connect_client(&proc->name, proc, parent));
+    /* the right process, but as another user or group, or as none named */
+    CHECK("client-user/another-refused",
+          PMIX_ERR_NOT_SUPPORTED == connect_client_as(&proc->name, proc, self, &other_uid, &gid));
+    CHECK("client-user/another-group-refused",
+          PMIX_ERR_NOT_SUPPORTED == connect_client_as(&proc->name, proc, self, &uid, &other_gid));
+    CHECK("client-user/no-user-refused",
+          PMIX_ERR_NO_PERMISSIONS == connect_client_as(&proc->name, proc, self, NULL, &gid));
+    CHECK("client-user/no-group-refused",
+          PMIX_ERR_NO_PERMISSIONS == connect_client_as(&proc->name, proc, self, &uid, NULL));
     CHECK("client-pid/not-registered",
           0 == client_registered && !PRTE_FLAG_TEST(proc, PRTE_PROC_FLAG_REG));
     CHECK("client-pid/same-accepted", PMIX_SUCCESS == connect_client(&proc->name, proc, self));

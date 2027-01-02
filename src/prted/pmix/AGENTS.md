@@ -2349,6 +2349,8 @@ codes that has to survive grow, shrink and daemon loss.
   the user in its registration (`prte_pmix_server_register_nspace`, and
   the restart path in odls). It used to compare against our own euid, which
   was the same thing only while every process ran as the daemon.
+  A client PMIx names no user or no group for is refused, as `_toolconn()`
+  refuses a tool it names no user for.
 - **PMIx is told how large our module is.** `pmix_server_init()` calls
   `PMIx_server_init2()` with `sizeof(pmix_server)`, and `configure`
   requires `PMIX_CAP_SERVER_MODULE_SIZE`. The library takes that many
