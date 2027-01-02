@@ -590,13 +590,12 @@ number. These rules keep it honest:
   That is why it is one function and not a line repeated at every path.
 - **Every shrink calls `prte_ds_charge()`.** An item that loses a key to a
   `FIRST_READ` read is smaller than what its publisher is charged for.
-- **What an item costs is what it packs to**, for every type but a string
-  or a byte object (measured directly, being what nearly everybody
-  publishes). `value_size()` used to charge anything else the size of the
-  `pmix_value_t` union — and a `PMIX_DATA_ARRAY`, like every structured
-  type, is a *pointer* in that union, so an array of any length cost the
-  price of an integer and the cap bounded nothing for a publisher who
-  chose that type.
+- **What a key and its value cost is what `PMIx_Info_get_size()` says**: the
+  `pmix_info_t` and everything the value points at. Do not measure a value
+  here instead. We did, by what it packs to, and that is not what it
+  occupies: small integers pack into fewer bytes than they are stored in,
+  so an array of them was charged a fraction of its size. The API reports an
+  error for a key with no value, which costs its `pmix_info_t`.
 - **A uid's usage record can vanish mid-eviction.** `prte_ds_drop()`
   releases the record with the uid's last byte, so `prte_ds_make_room()`
   looks it up again on every pass. Evicting the only item a user holds to

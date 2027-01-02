@@ -233,7 +233,8 @@ PRRTE bounds both, with two MCA parameters.
      - ``16777216``
      - Maximum bytes of published data one datastore will hold **for any
        one uid**.  Reaching it evicts that uid's own least recently used
-       items.  ``0`` disables the cap.
+       items.  Each key counts for the memory it is stored in, which is over
+       500 bytes however small its value.  ``0`` disables the cap.
 
 The timeout is an **idle** timeout, not a lifetime.  The clock starts when
 the item is published and restarts on every lookup that returns one of its
