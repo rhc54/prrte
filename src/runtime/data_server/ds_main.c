@@ -473,18 +473,127 @@ pmix_status_t prte_ds_get_named_uint8(const pmix_value_t *val,
  * falling within the publisher's view of that range (the publisher's
  * range check).  For NAMESPACE, LOCAL and PROC_LOCAL that is exactly set
  * equality; for SESSION, GLOBAL and RM it is trivially true, which is what
- * makes those the cases that do collide.
+ * makes those the cases that do collide.  A CUSTOM range is whatever set
+ * its publisher named, so there the two lists are compared: the publisher
+ * need not be on its own list, and asking whether it could see the item
+ * would be the wrong question.
  *
- * The req is the PUBLISHER cast as a requestor - the publisher's range is
- * carried in it too, but only so a CUSTOM publication is asked the right
- * question; the range word is compared before either check runs. */
+ * The req is the PUBLISHER cast as a requestor, carrying the list it named
+ * if it named one. */
 bool prte_data_server_same_range(prte_data_req_t *rq, prte_data_object_t *data,
                                  pmix_data_range_t range)
 {
     if (range != data->range) {
         return false;
     }
+    if (PMIX_RANGE_CUSTOM == range) {
+        return prte_ds_procs_match(rq->procs, rq->nprocs, data->procs, data->nprocs);
+    }
     return (PMIX_SUCCESS == prte_data_server_check_range(rq, data));
+}
+
+/* Order processes by namespace and then rank, with a wildcard ahead of the
+ * ranks it covers */
+static int compare_procs(const void *a, const void *b)
+{
+    const pmix_proc_t *pa = (const pmix_proc_t *) a;
+    const pmix_proc_t *pb = (const pmix_proc_t *) b;
+    int rc = strncmp(pa->nspace, pb->nspace, PMIX_MAX_NSLEN);
+
+    if (0 != rc) {
+        return rc;
+    }
+    if (pa->rank == pb->rank) {
+        return 0;
+    }
+    if (PMIX_RANK_WILDCARD == pa->rank) {
+        return -1;
+    }
+    if (PMIX_RANK_WILDCARD == pb->rank) {
+        return 1;
+    }
+    return (pa->rank < pb->rank) ? -1 : 1;
+}
+
+pmix_status_t prte_ds_load_procs(const pmix_value_t *val,
+                                 pmix_proc_t **procs, size_t *nprocs)
+{
+    const pmix_proc_t *src = NULL;
+    pmix_proc_t *dst = NULL;
+    size_t n, nsrc = 0, ndst = 0;
+
+    if (PMIX_PROC == val->type) {
+        src = val->data.proc;
+        nsrc = 1;
+    } else if (PMIX_DATA_ARRAY == val->type && NULL != val->data.darray &&
+               PMIX_PROC == val->data.darray->type) {
+        src = (const pmix_proc_t *) val->data.darray->array;
+        nsrc = val->data.darray->size;
+    }
+    if (NULL == src || 0 == nsrc) {
+        return PMIX_ERR_BAD_PARAM;
+    }
+    for (n = 0; n < nsrc; n++) {
+        /* an empty namespace and the special ranks name no process */
+        if ('\0' == src[n].nspace[0] ||
+            (PMIX_RANK_VALID <= src[n].rank && PMIX_RANK_WILDCARD != src[n].rank)) {
+            return PMIX_ERR_BAD_PARAM;
+        }
+    }
+
+    dst = (pmix_proc_t *) malloc(nsrc * sizeof(pmix_proc_t));
+    if (NULL == dst) {
+        return PMIX_ERR_NOMEM;
+    }
+    memcpy(dst, src, nsrc * sizeof(pmix_proc_t));
+    qsort(dst, nsrc, sizeof(pmix_proc_t), compare_procs);
+    for (n = 0; n < nsrc; n++) {
+        /* a repeat of the last one kept, or covered by it */
+        if (0 < ndst && PMIX_CHECK_NSPACE_STRICT(dst[ndst - 1].nspace, dst[n].nspace) &&
+            (dst[ndst - 1].rank == dst[n].rank || PMIX_RANK_WILDCARD == dst[ndst - 1].rank)) {
+            continue;
+        }
+        if (ndst != n) {
+            memcpy(&dst[ndst], &dst[n], sizeof(pmix_proc_t));
+        }
+        ++ndst;
+    }
+
+    free(*procs);
+    *procs = dst;
+    *nprocs = ndst;
+    return PMIX_SUCCESS;
+}
+
+bool prte_ds_procs_include(const pmix_proc_t *procs, size_t nprocs,
+                           const pmix_proc_t *proc)
+{
+    pmix_proc_t all;
+
+    if (0 == nprocs) {
+        return false;
+    }
+    if (NULL != bsearch(proc, procs, nprocs, sizeof(pmix_proc_t), compare_procs)) {
+        return true;
+    }
+    PMIX_LOAD_PROCID(&all, proc->nspace, PMIX_RANK_WILDCARD);
+    return (NULL != bsearch(&all, procs, nprocs, sizeof(pmix_proc_t), compare_procs));
+}
+
+bool prte_ds_procs_match(const pmix_proc_t *a, size_t na,
+                         const pmix_proc_t *b, size_t nb)
+{
+    size_t n;
+
+    if (na != nb) {
+        return false;
+    }
+    for (n = 0; n < na; n++) {
+        if (0 != compare_procs(&a[n], &b[n])) {
+            return false;
+        }
+    }
+    return true;
 }
 
 /* One range rule, applied in both directions.
@@ -539,8 +648,11 @@ static pmix_status_t range_admits(pmix_data_range_t range,
         break;
 
     case PMIX_RANGE_CUSTOM:
-        /* a CUSTOM range is the set of processes a publisher lists, and we
-         * keep no such list - so there is nobody it admits */
+        /* a CUSTOM range is the processes a publisher named, and only a
+         * publisher names any - see prte_data_server_check_range(), which
+         * answers this case before we are reached.  In the other direction,
+         * where the anchor is a requestor asking us to search, there is no
+         * list to consult and nothing it could mean */
         match = false;
         break;
 
@@ -564,6 +676,10 @@ static pmix_status_t range_admits(pmix_data_range_t range,
 pmix_status_t prte_data_server_check_range(prte_data_req_t *req,
                                            prte_data_object_t *data)
 {
+    if (PMIX_RANGE_CUSTOM == data->range) {
+        return prte_ds_procs_include(data->procs, data->nprocs, &req->requestor)
+                   ? PMIX_SUCCESS : PMIX_ERROR;
+    }
     return range_admits(data->range, &data->owner, &data->proxy,
                         &req->requestor, &req->proxy);
 }
@@ -639,10 +755,12 @@ static size_t value_size(const pmix_value_t *val)
 static size_t item_size(prte_data_object_t *data)
 {
     prte_info_item_t *ds;
-    /* the object itself, and the fixed cost of the slot it occupies - a publisher of many tiny keys costs us more than the
-     * bytes in them */
+    /* the object itself, the processes it is for, and the fixed cost of the
+     * slot it occupies - a publisher of many tiny keys costs us more than
+     * the bytes in them */
     size_t total = sizeof(prte_data_object_t);
 
+    total += data->nprocs * sizeof(pmix_proc_t);
     PMIX_LIST_FOREACH(ds, &data->info, prte_info_item_t) {
         total += strlen(ds->info.key) + 1 + value_size(&ds->info.value);
     }
@@ -770,6 +888,8 @@ static void construct(prte_data_object_t *ptr)
     PMIX_PROC_CONSTRUCT(&ptr->proxy);
     PMIX_PROC_CONSTRUCT(&ptr->owner);
     ptr->uid = UINT32_MAX;
+    ptr->procs = NULL;
+    ptr->nprocs = 0;
     ptr->range = PMIX_RANGE_SESSION;
     /* The Standard's default is PMIX_PERSIST_APP, and PMIx adds no default
      * of its own before handing a publish to the host, so the value here is
@@ -791,6 +911,7 @@ static void construct(prte_data_object_t *ptr)
 
 static void destruct(prte_data_object_t *ptr)
 {
+    free(ptr->procs);
     PMIX_LIST_DESTRUCT(&ptr->info);
 }
 
@@ -812,6 +933,8 @@ static void rqcon(prte_data_req_t *p)
      * same default the publish side carries */
     p->range = PMIX_RANGE_SESSION;
     p->nwait = 0;
+    p->procs = NULL;
+    p->nprocs = 0;
 }
 static void rqdes(prte_data_req_t *p)
 {
@@ -823,6 +946,7 @@ static void rqdes(prte_data_req_t *p)
         p->timer_active = false;
     }
     PMIx_Argv_free(p->keys);
+    free(p->procs);
 }
 PMIX_CLASS_INSTANCE(prte_data_req_t,
                     pmix_list_item_t,

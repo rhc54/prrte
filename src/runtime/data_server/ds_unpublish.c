@@ -62,13 +62,25 @@
  * PRTE_PUBLISH_REPLACE has, and the same set a publish by this requestor
  * would collide in.
  *
- * Not for every range: an RM or CUSTOM item need not admit its own
- * publisher, and gating on the range once left those removable by nobody.
- * Those ranges, and the ones open to everyone, hold one item per key, which
- * is reached from anywhere. */
+ * Not for every range: an RM item need not admit its own publisher, and
+ * gating on the range once left those removable by nobody.  That range, and
+ * the ones open to everyone, hold one item per key, which is reached from
+ * anywhere.
+ *
+ * A CUSTOM range holds one item per key for each set of processes named.  An
+ * unpublish that names a set reaches the item published for exactly that
+ * set, and no other item on any range.  One that names none reaches what its
+ * own job published - not what the range admits, as a publisher need not be
+ * on its own list. */
 static bool reaches(prte_data_req_t *rq, prte_data_object_t *data)
 {
+    if (0 < rq->nprocs) {
+        return (PMIX_RANGE_CUSTOM == data->range &&
+                prte_ds_procs_match(rq->procs, rq->nprocs, data->procs, data->nprocs));
+    }
     switch (data->range) {
+    case PMIX_RANGE_CUSTOM:
+        return PMIX_CHECK_NSPACE_STRICT(rq->requestor.nspace, data->owner.nspace);
     case PMIX_RANGE_NAMESPACE:
     case PMIX_RANGE_LOCAL:
     case PMIX_RANGE_PROC_LOCAL:
@@ -93,6 +105,7 @@ pmix_status_t prte_ds_unpublish(pmix_proc_t *sender,
     prte_info_item_t *ds1, *ds2;
     pmix_info_t *info;
     bool removed;
+    uint8_t u8 = 0;
     pmix_status_t st = PMIX_SUCCESS;
 
     pmix_output_verbose(1, prte_data_store.output,
@@ -169,9 +182,36 @@ pmix_status_t prte_ds_unpublish(pmix_proc_t *sender,
             PMIX_DESTRUCT(&rq);
             return rc;
         }
-        /* a relay unpublishing on behalf of a process in its own DVM.
-         * PMIX_RANGE is not read: an item may be taken back on any range,
-         * and the range named on the unpublish does not narrow that. */
+        /* PMIX_RANGE does not narrow what is taken back: that may be on any
+         * range.  The processes of a custom range do, since they say which
+         * of several items on that range is meant. */
+        for (n = 0; n < ninfo; n++) {
+            if (PMIx_Check_key(info[n].key, PMIX_RANGE)) {
+                if (PMIX_SUCCESS == prte_ds_get_named_uint8(&info[n].value, PMIX_DATA_RANGE, &u8)) {
+                    rq.range = u8;
+                }
+            } else if (PMIx_Check_key(info[n].key, PMIX_EVENT_CUSTOM_RANGE)) {
+                rc = prte_ds_load_procs(&info[n].value, &rq.procs, &rq.nprocs);
+                if (PMIX_SUCCESS != rc) {
+                    PMIX_ERROR_LOG(rc);
+                    PMIX_INFO_FREE(info, ninfo);
+                    PMIX_DESTRUCT(&rq);
+                    return rc;
+                }
+            }
+        }
+        /* as for a publish, a list of processes belongs to a custom range */
+        if (0 < rq.nprocs && PMIX_RANGE_CUSTOM != rq.range) {
+            pmix_output_verbose(1, prte_data_store.output,
+                                "%s data server: refusing unpublish from %s - processes "
+                                "named for a range that is not custom",
+                                PRTE_NAME_PRINT(PRTE_PROC_MY_NAME),
+                                PMIX_NAME_PRINT(&rq.requestor));
+            PMIX_INFO_FREE(info, ninfo);
+            PMIX_DESTRUCT(&rq);
+            return PMIX_ERR_BAD_PARAM;
+        }
+        /* a relay unpublishing on behalf of a process in its own DVM */
         prte_ds_check_requestor(&rq.requestor, info, ninfo);
         /* ignore anything else for now */
         PMIX_INFO_FREE(info, ninfo);

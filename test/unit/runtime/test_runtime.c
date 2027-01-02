@@ -2936,6 +2936,251 @@ static int test_data_server_unpublish_reach(void)
     return failures;
 }
 
+/* A PMIX_RANGE_CUSTOM publication is for the processes its publisher named
+ * with PMIX_EVENT_CUSTOM_RANGE.  The list used to be stored as a published
+ * key instead, and the data was then on a range that admitted nobody. */
+#define DS_CUSTOM_KEY "prte.test.custom"
+
+/* publish the key with this value, from "nspace":0.  With a list of zero
+ * length the directive is given but names nobody; with NULL it is not given */
+static pmix_status_t ds_custom_publish(const char *nspace, const char *val,
+                                       pmix_data_range_t range,
+                                       const pmix_proc_t *procs, size_t nprocs,
+                                       bool replace)
+{
+    pmix_data_buffer_t buf, *answer = NULL;
+    pmix_proc_t publisher, sender;
+    pmix_info_t info[6];
+    pmix_data_array_t darray;
+    size_t n = 0, m;
+    uint32_t uid = 601, gid = 20;
+    pmix_status_t rc;
+
+    PMIX_LOAD_PROCID(&publisher, nspace, 0);
+    PMIX_LOAD_PROCID(&sender, "prte-daemons", 1);
+    PMIX_INFO_LOAD(&info[n], DS_CUSTOM_KEY, val, PMIX_STRING);
+    ++n;
+    PMIX_INFO_LOAD(&info[n], PMIX_RANGE, &range, PMIX_DATA_RANGE);
+    ++n;
+    PMIX_INFO_LOAD(&info[n], PMIX_USERID, &uid, PMIX_UINT32);
+    ++n;
+    PMIX_INFO_LOAD(&info[n], PMIX_GRPID, &gid, PMIX_UINT32);
+    ++n;
+    if (NULL != procs) {
+        darray.type = PMIX_PROC;
+        darray.array = (void *) procs;
+        darray.size = nprocs;
+        PMIX_INFO_LOAD(&info[n], PMIX_EVENT_CUSTOM_RANGE, &darray, PMIX_DATA_ARRAY);
+        ++n;
+    }
+    if (replace) {
+        PMIX_INFO_LOAD(&info[n], PRTE_PUBLISH_REPLACE, NULL, PMIX_BOOL);
+        ++n;
+    }
+
+    PMIX_DATA_BUFFER_CONSTRUCT(&buf);
+    PMIx_Data_pack(NULL, &buf, &publisher, 1, PMIX_PROC);
+    PMIx_Data_pack(NULL, &buf, &n, 1, PMIX_SIZE);
+    PMIx_Data_pack(NULL, &buf, info, n, PMIX_INFO);
+    for (m = 0; m < n; m++) {
+        PMIX_INFO_DESTRUCT(&info[m]);
+    }
+    PMIX_DATA_BUFFER_CREATE(answer);
+    rc = prte_ds_publish(&sender, &buf, answer);
+    if (PMIX_SUCCESS != rc) {
+        /* ours still - a success has disposed of it */
+        PMIX_DATA_BUFFER_RELEASE(answer);
+    }
+    PMIX_DATA_BUFFER_DESTRUCT(&buf);
+    return rc;
+}
+
+static pmix_status_t ds_custom_unpublish(const char *nspace, pmix_data_range_t range,
+                                         const pmix_proc_t *procs, size_t nprocs)
+{
+    pmix_data_buffer_t buf, *answer = NULL;
+    pmix_proc_t requestor, sender;
+    pmix_info_t info[4];
+    pmix_data_array_t darray;
+    size_t n = 1, m;
+    uint32_t uid = 601, gid = 20;
+    char *key = DS_CUSTOM_KEY;
+    pmix_status_t rc;
+
+    PMIX_LOAD_PROCID(&requestor, nspace, 0);
+    PMIX_LOAD_PROCID(&sender, "prte-daemons", 1);
+    PMIX_DATA_BUFFER_CONSTRUCT(&buf);
+    PMIx_Data_pack(NULL, &buf, &requestor, 1, PMIX_PROC);
+    PMIx_Data_pack(NULL, &buf, &n, 1, PMIX_SIZE);
+    PMIx_Data_pack(NULL, &buf, &key, 1, PMIX_STRING);
+    PMIX_INFO_LOAD(&info[0], PMIX_USERID, &uid, PMIX_UINT32);
+    PMIX_INFO_LOAD(&info[1], PMIX_GRPID, &gid, PMIX_UINT32);
+    PMIX_INFO_LOAD(&info[2], PMIX_RANGE, &range, PMIX_DATA_RANGE);
+    n = 3;
+    if (NULL != procs) {
+        darray.type = PMIX_PROC;
+        darray.array = (void *) procs;
+        darray.size = nprocs;
+        PMIX_INFO_LOAD(&info[n], PMIX_EVENT_CUSTOM_RANGE, &darray, PMIX_DATA_ARRAY);
+        ++n;
+    }
+    PMIx_Data_pack(NULL, &buf, &n, 1, PMIX_SIZE);
+    PMIx_Data_pack(NULL, &buf, info, n, PMIX_INFO);
+    for (m = 0; m < n; m++) {
+        PMIX_INFO_DESTRUCT(&info[m]);
+    }
+    PMIX_DATA_BUFFER_CREATE(answer);
+    rc = prte_ds_unpublish(&sender, &buf, answer);
+    if (PMIX_SUCCESS != rc) {
+        PMIX_DATA_BUFFER_RELEASE(answer);
+    }
+    PMIX_DATA_BUFFER_DESTRUCT(&buf);
+    return rc;
+}
+
+/* does a lookup by this process of this key find this value?  A NULL value
+ * asks whether it finds nothing */
+static bool ds_custom_finds(const char *nspace, pmix_rank_t rank, const char *key,
+                            const char *val)
+{
+    prte_data_req_t *rq = PMIX_NEW(prte_data_req_t);
+    pmix_list_t answers;
+    prte_ds_info_t *rinfo;
+    char *keys[2] = {(char *) key, NULL};
+    size_t nfound;
+    bool ret = false;
+
+    PMIX_LOAD_PROCID(&rq->requestor, nspace, rank);
+    PMIX_CONSTRUCT(&answers, pmix_list_t);
+    nfound = prte_ds_collect(rq, keys, &answers);
+    if (NULL == val) {
+        ret = (0 == nfound);
+    } else if (1 == nfound) {
+        rinfo = (prte_ds_info_t *) pmix_list_get_first(&answers);
+        ret = (PMIX_STRING == rinfo->info.value.type &&
+               0 == strcmp(val, rinfo->info.value.data.string));
+    }
+    PMIX_LIST_DESTRUCT(&answers);
+    PMIX_RELEASE(rq);
+    return ret;
+}
+
+static int test_data_server_custom_range(void)
+{
+    int failures = 0;
+    pmix_proc_t some[2], same[3], job[1], bad[1];
+    pmix_value_t val;
+    pmix_proc_t *procs = NULL;
+    size_t nprocs = 0;
+
+    PMIX_LOAD_PROCID(&some[0], "custom.job1", 1);
+    PMIX_LOAD_PROCID(&some[1], "custom.job2", 3);
+    /* the same two, in another order and with one of them twice */
+    PMIX_LOAD_PROCID(&same[0], "custom.job2", 3);
+    PMIX_LOAD_PROCID(&same[1], "custom.job1", 1);
+    PMIX_LOAD_PROCID(&same[2], "custom.job2", 3);
+    PMIX_LOAD_PROCID(&job[0], "custom.job2", PMIX_RANK_WILDCARD);
+
+    ds_store_open();
+
+    /* who sees it */
+    CHECK("custom: a publish naming processes is accepted",
+          PMIX_SUCCESS == ds_custom_publish("custom.job1", "some", PMIX_RANGE_CUSTOM,
+                                            some, 2, false));
+    CHECK("custom: a named process finds it", ds_custom_finds("custom.job1", 1, DS_CUSTOM_KEY, "some"));
+    CHECK("custom: ...and so does one of another job",
+          ds_custom_finds("custom.job2", 3, DS_CUSTOM_KEY, "some"));
+    CHECK("custom: another rank of a named process's job does not",
+          ds_custom_finds("custom.job2", 2, DS_CUSTOM_KEY, NULL));
+    CHECK("custom: the publisher does not, having left itself off",
+          ds_custom_finds("custom.job1", 0, DS_CUSTOM_KEY, NULL));
+    CHECK("custom: the list itself is not published data",
+          ds_custom_finds("custom.job1", 1, PMIX_EVENT_CUSTOM_RANGE, NULL));
+
+    /* the same set is the same range, however it is written */
+    CHECK("custom: the key again for the same processes is a duplicate",
+          PMIX_ERR_DUPLICATE_KEY == ds_custom_publish("custom.job1", "again", PMIX_RANGE_CUSTOM,
+                                                      same, 3, false));
+    CHECK("custom: ...which the publisher may replace",
+          PMIX_SUCCESS == ds_custom_publish("custom.job1", "new", PMIX_RANGE_CUSTOM,
+                                            same, 3, true));
+    CHECK("custom: ...and the new value is what is found",
+          ds_custom_finds("custom.job1", 1, DS_CUSTOM_KEY, "new"));
+
+    /* another set is another range */
+    CHECK("custom: the key for other processes is not a duplicate",
+          PMIX_SUCCESS == ds_custom_publish("custom.job2", "job", PMIX_RANGE_CUSTOM,
+                                            job, 1, false));
+    CHECK("custom: a wildcard rank admits every rank of the job",
+          ds_custom_finds("custom.job2", 7, DS_CUSTOM_KEY, "job"));
+    CHECK("custom: ...and nobody outside it",
+          ds_custom_finds("custom.job1", 7, DS_CUSTOM_KEY, NULL));
+
+    /* taking it back */
+    CHECK("custom: an unpublish that names the processes succeeds",
+          PMIX_SUCCESS == ds_custom_unpublish("custom.job3", PMIX_RANGE_CUSTOM, same, 3));
+    CHECK("custom: ...and takes what was published for them",
+          ds_custom_finds("custom.job1", 1, DS_CUSTOM_KEY, NULL));
+    CHECK("custom: ...and not the same key published for others",
+          ds_custom_finds("custom.job2", 7, DS_CUSTOM_KEY, "job"));
+    CHECK("custom: an unpublish that names nobody succeeds",
+          PMIX_SUCCESS == ds_custom_unpublish("custom.job1", PMIX_RANGE_CUSTOM, NULL, 0));
+    CHECK("custom: ...and leaves what another job published",
+          ds_custom_finds("custom.job2", 7, DS_CUSTOM_KEY, "job"));
+    (void) ds_custom_unpublish("custom.job2", PMIX_RANGE_CUSTOM, NULL, 0);
+    CHECK("custom: ...while the publisher's own job takes it back",
+          ds_custom_finds("custom.job2", 7, DS_CUSTOM_KEY, NULL));
+
+    /* an unpublish that names processes takes nothing on another range */
+    CHECK("custom: a session-range publish is accepted",
+          PMIX_SUCCESS == ds_custom_publish("custom.job1", "open", PMIX_RANGE_SESSION,
+                                            NULL, 0, false));
+    (void) ds_custom_unpublish("custom.job1", PMIX_RANGE_CUSTOM, some, 2);
+    CHECK("custom: an unpublish naming processes leaves other ranges alone",
+          ds_custom_finds("custom.job1", 5, DS_CUSTOM_KEY, "open"));
+    (void) ds_custom_unpublish("custom.job1", PMIX_RANGE_SESSION, NULL, 0);
+
+    /* what is refused, leaving nothing behind */
+    CHECK("custom: a custom range that names nobody is refused",
+          PMIX_ERR_BAD_PARAM == ds_custom_publish("custom.job1", "x", PMIX_RANGE_CUSTOM,
+                                                  NULL, 0, false));
+    CHECK("custom: ...and so is an empty list",
+          PMIX_ERR_BAD_PARAM == ds_custom_publish("custom.job1", "x", PMIX_RANGE_CUSTOM,
+                                                  some, 0, false));
+    CHECK("custom: processes named for another range are refused",
+          PMIX_ERR_BAD_PARAM == ds_custom_publish("custom.job1", "x", PMIX_RANGE_SESSION,
+                                                  some, 2, false));
+    CHECK("custom: ...by an unpublish too",
+          PMIX_ERR_BAD_PARAM == ds_custom_unpublish("custom.job1", PMIX_RANGE_SESSION, some, 2));
+    PMIX_LOAD_PROCID(&bad[0], "custom.job1", PMIX_RANK_UNDEF);
+    CHECK("custom: an entry that names no process is refused",
+          PMIX_ERR_BAD_PARAM == ds_custom_publish("custom.job1", "x", PMIX_RANGE_CUSTOM,
+                                                  bad, 1, false));
+    CHECK("custom: nothing refused was stored",
+          ds_custom_finds("custom.job1", 1, DS_CUSTOM_KEY, NULL));
+
+    /* a single process may be given as one, as it may for an event */
+    PMIX_VALUE_CONSTRUCT(&val);
+    val.type = PMIX_PROC;
+    val.data.proc = &some[0];
+    CHECK("custom: a single process is a list of one",
+          PMIX_SUCCESS == prte_ds_load_procs(&val, &procs, &nprocs) && 1 == nprocs &&
+          prte_ds_procs_include(procs, nprocs, &some[0]) &&
+          !prte_ds_procs_include(procs, nprocs, &some[1]));
+    val.type = PMIX_STRING;
+    val.data.string = (char *) "custom.job1";
+    CHECK("custom: a value that is not a list of processes is refused",
+          PMIX_ERR_BAD_PARAM == prte_ds_load_procs(&val, &procs, &nprocs));
+    free(procs);
+
+    ds_store_close();
+
+    if (0 == failures) {
+        fprintf(stdout, "PASSED test_data_server_custom_range\n");
+    }
+    return failures;
+}
+
 /* The persistence ordering ds_purge applies when a lifetime ends.  Worth
  * pinning down because the values are NOT a usable numeric ladder:
  * PMIX_PERSIST_INDEF is 0 and outlives every other value, so any attempt to
@@ -3078,11 +3323,11 @@ static int test_data_server_range(void)
     CHECK("range: RM admits the host's own namespace",
           PMIX_SUCCESS == prte_data_server_check_range(req, data));
 
-    /* CUSTOM is a list of processes, and the store keeps none - so it
-     * admits nobody, the publisher included */
+    /* CUSTOM is the processes the publisher named, so an item with none
+     * named admits nobody, the publisher included */
     data->range = PMIX_RANGE_CUSTOM;
     PMIX_LOAD_PROCID(&req->requestor, "publisher.ns", 2);
-    CHECK("range: CUSTOM admits nobody",
+    CHECK("range: CUSTOM admits nobody when no processes are named",
           PMIX_SUCCESS != prte_data_server_check_range(req, data));
 
     PMIX_RELEASE(req);
@@ -3158,10 +3403,9 @@ static int test_data_server_search_range(void)
     CHECK("search: RM admits data published by the host",
           PMIX_SUCCESS == prte_data_server_check_search_range(req, data));
 
-    /* and CUSTOM denies here too - a requester has no accessor list to be
-     * on any more than a publisher has one to name */
+    /* and CUSTOM denies here - a requester names no processes */
     req->range = PMIX_RANGE_CUSTOM;
-    CHECK("search: CUSTOM denies (no accessor list is implemented)",
+    CHECK("search: CUSTOM denies",
           PMIX_SUCCESS != prte_data_server_check_search_range(req, data));
 
     PMIX_RELEASE(req);
@@ -3870,6 +4114,7 @@ int main(void)
     failures += test_count_fits();
     failures += test_count_fits_type();
     failures += test_data_server_unpublish_reach();
+    failures += test_data_server_custom_range();
     failures += test_data_server_same_range();
     failures += test_data_server_named_uint8();
     failures += test_progress_thread_cpus();

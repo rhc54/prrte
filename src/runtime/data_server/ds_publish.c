@@ -29,6 +29,7 @@
 #include "constants.h"
 #include "types.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 #ifdef HAVE_SYS_TIME_H
@@ -307,6 +308,11 @@ pmix_status_t prte_ds_publish(pmix_proc_t *sender,
             PMIX_INFO_FREE(info, ninfo);
             PMIX_RELEASE(data);
             return PMIX_ERR_NOT_SUPPORTED;
+        } else if (PMIx_Check_key(info[n].key, PMIX_EVENT_CUSTOM_RANGE)) {
+            /* who a PMIX_RANGE_CUSTOM publication is for.  It used to fall
+             * through to the store as a published key, leaving the data it
+             * came with on a range that admitted nobody */
+            ret = prte_ds_load_procs(&info[n].value, &data->procs, &data->nprocs);
         } else if (PMIx_Check_key(info[n].key, PMIX_REQUESTOR) ||
                    prte_pmix_server_is_identity_key(info[n].key)) {
             /* a relay publishing on behalf of a process in its own DVM.
@@ -337,8 +343,8 @@ pmix_status_t prte_ds_publish(pmix_proc_t *sender,
             pmix_list_append(&data->info, &ds1->super);
         }
         if (PMIX_SUCCESS != ret) {
-            /* a restriction we could not read - a range or a
-             * persistence.  Storing the data anyway would store it with a
+            /* a restriction we could not read - a range, the processes of
+             * a custom one, or a persistence.  Storing the data anyway would store it with a
              * restriction nobody asked for, so refuse the publish */
             PMIX_ERROR_LOG(ret);
             PMIX_INFO_FREE(info, ninfo);
@@ -369,6 +375,24 @@ pmix_status_t prte_ds_publish(pmix_proc_t *sender,
                             known_range(data->range) ? "persistence" : "range",
                             (unsigned) (known_range(data->range) ? data->persistence
                                                                  : data->range));
+        PMIX_INFO_FREE(info, ninfo);
+        PMIX_RELEASE(data);
+        return PMIX_ERR_BAD_PARAM;
+    }
+
+    /* A custom range is the processes its publisher names, so it has to name
+     * some: one that named none was stored where no lookup could reach it,
+     * and the publish reported success.  And a list of processes given with
+     * any other range is a restriction that range does not apply, so storing
+     * the data would show it to processes the list left out. */
+    if ((PMIX_RANGE_CUSTOM == data->range) != (0 < data->nprocs)) {
+        pmix_output_verbose(1, prte_data_store.output,
+                            "%s data server: refusing publish from %s - %s",
+                            PRTE_NAME_PRINT(PRTE_PROC_MY_NAME),
+                            PMIX_NAME_PRINT(&data->owner),
+                            (0 < data->nprocs)
+                                ? "processes named for a range that is not custom"
+                                : "a custom range that names no processes");
         PMIX_INFO_FREE(info, ninfo);
         PMIX_RELEASE(data);
         return PMIX_ERR_BAD_PARAM;
@@ -414,6 +438,16 @@ pmix_status_t prte_ds_publish(pmix_proc_t *sender,
     PMIX_XFER_PROCID(&rq.requestor, &data->owner);
     PMIX_XFER_PROCID(&rq.proxy, &data->proxy);
     rq.range = data->range;
+    if (0 < data->nprocs) {
+        rq.procs = (pmix_proc_t *) malloc(data->nprocs * sizeof(pmix_proc_t));
+        if (NULL == rq.procs) {
+            PMIX_DESTRUCT(&rq);
+            PMIX_RELEASE(data);
+            return PMIX_ERR_NOMEM;
+        }
+        memcpy(rq.procs, data->procs, data->nprocs * sizeof(pmix_proc_t));
+        rq.nprocs = data->nprocs;
+    }
 
     ndups = count_duplicates(&rq, data);
     if (0 < ndups) {

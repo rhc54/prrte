@@ -20,7 +20,7 @@ Two independent constraints govern every lookup, and both must pass:
 * **The publisher's range** (``PMIX_RANGE``, default
   ``PMIX_RANGE_SESSION``) says who may see the item.  A publisher can
   restrict its data to its own namespace, to processes behind the same
-  daemon, or to itself.
+  daemon, to itself, or to processes it names.
 
 * **The requester's range**, also ``PMIX_RANGE`` and also defaulting to
   ``PMIX_RANGE_SESSION``, says whose data it is willing to search.
@@ -36,6 +36,43 @@ For the same reason the DVM keeps no access lists.  A publish that gives
 ``PMIX_ACCESS_PERMISSIONS``, ``PMIX_ACCESS_USERIDS`` or
 ``PMIX_ACCESS_GRPIDS`` is refused with ``PMIX_ERR_NOT_SUPPORTED``, and
 nothing is stored.
+
+
+Publishing for named processes
+------------------------------
+
+To publish data for particular processes, give ``PMIX_RANGE_CUSTOM`` and name
+them with ``PMIX_EVENT_CUSTOM_RANGE``, the attribute that also names the
+targets of an event.  Its value is an array of ``pmix_proc_t``, and a rank of
+``PMIX_RANK_WILDCARD`` names every process in the namespace:
+
+.. code-block:: c
+
+   pmix_proc_t readers[2];
+   pmix_data_array_t list = {.type = PMIX_PROC, .array = readers, .size = 2};
+   pmix_data_range_t range = PMIX_RANGE_CUSTOM;
+   pmix_info_t info[3];
+
+   PMIX_LOAD_PROCID(&readers[0], my_nspace, 0);
+   PMIX_LOAD_PROCID(&readers[1], other_nspace, PMIX_RANK_WILDCARD);
+   PMIX_INFO_LOAD(&info[0], "my_key", value, PMIX_STRING);
+   PMIX_INFO_LOAD(&info[1], PMIX_RANGE, &range, PMIX_DATA_RANGE);
+   PMIX_INFO_LOAD(&info[2], PMIX_EVENT_CUSTOM_RANGE, &list, PMIX_DATA_ARRAY);
+   rc = PMIx_Publish(info, 3);
+
+Only the processes named can look the data up.  The publisher is not one of
+them unless it names itself.
+
+Each set of processes is a range of its own: the same key may be published
+once for each, and the order of the list does not matter.  To take the data
+back, give ``PMIx_Unpublish`` the same range and the same processes.  An
+unpublish that names no processes removes what the caller's own job
+published for named processes under that key, along with what it would remove
+on any other range.
+
+The publish fails with ``PMIX_ERR_BAD_PARAM`` if it gives
+``PMIX_RANGE_CUSTOM`` and names no processes, or if it names processes and
+gives any other range.
 
 
 Duplicate keys
@@ -54,10 +91,10 @@ common case — two processes publishing the same key on
 ``MPI_Publish_name`` is required to report.
 
 Published data belongs to the DVM's user, not to the process that published
-it, and any process may remove it by its key.  The exception is data
+it, and any process may remove it by its key.  One exception is data
 published on ``PMIX_RANGE_NAMESPACE``, ``PMIX_RANGE_LOCAL`` or
 ``PMIX_RANGE_PROC_LOCAL``, which only a process within that same range may
-remove.
+remove.  The other is data published for named processes, as described above.
 
 A later job, in a namespace of its own, may therefore take back a name its
 predecessor left behind.  That matters because a process takes no data with

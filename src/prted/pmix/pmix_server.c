@@ -199,6 +199,7 @@ static char *prte_attrs_connect[] = {"PMIX_TIMEOUT",
 
 /* the publish/lookup family - served by the DVM's data server */
 static char *prte_attrs_publish[] = {"PMIX_RANGE",
+                                     "PMIX_EVENT_CUSTOM_RANGE",
                                      "PMIX_PERSISTENCE",
                                      /* PRRTE's own - the Standard has no
                                       * attribute for republishing a key */
@@ -210,7 +211,9 @@ static char *prte_attrs_lookup[] = {"PMIX_RANGE",
                                     "PMIX_TIMEOUT",
                                     NULL};
 
-static char *prte_attrs_unpublish[] = {"PMIX_RANGE", NULL};
+static char *prte_attrs_unpublish[] = {"PMIX_RANGE",
+                                       "PMIX_EVENT_CUSTOM_RANGE",
+                                       NULL};
 
 static char *prte_attrs_spawn[] = {"PMIX_PERSONALITY",
                                    /* where it runs */

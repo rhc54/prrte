@@ -243,10 +243,16 @@ plays which role:
 | `LOCAL` | it sits behind the anchor's daemon (`req->proxy` vs `data->proxy`) |
 | `PROC_LOCAL` | it *is* the anchor |
 | `RM` | it is the host environment — our own namespace |
-| `CUSTOM` | never |
+| `CUSTOM` | it is one of the processes the publisher named |
 
-`CUSTOM` is a list of processes rather than a relation between two, and the
-store keeps no such list, so it admits nobody in either direction.
+`CUSTOM` is the one range that is not a relation between two processes: it is
+whatever set its publisher says. A publisher says it with
+`PMIX_EVENT_CUSTOM_RANGE`, the attribute that names the targets of an event,
+whose value `prte_ds_load_procs()` reads into `data->procs` - sorted, without
+repeats or ranks a wildcard covers, so that equal sets are equal lists. A
+publish on `CUSTOM` that names no processes is refused, and so is one that
+names them on any other range, which would not apply them. In the requester's
+direction there is no list to consult and `range_admits` refuses it.
 
 The requester's half used to be missing entirely: `ds_lookup` unpacked
 `PMIX_RANGE` and put it only on a *parked* request, where nothing read it,
@@ -287,7 +293,14 @@ its own set (`reaches()` in `ds_unpublish.c`, which asks
 `PRTE_PUBLISH_REPLACE` has, and the same set a publish by the requestor would
 collide in. Every other range holds one item per key, so there it is reached
 from anywhere — which is what lets a later job take back a name its
-predecessor left, and what keeps `RM` and `CUSTOM` items removable.
+predecessor left, and what keeps `RM` items removable.
+
+**A `CUSTOM` range is one of the narrower ones too**, and holds one item per
+key for each set of processes named. An unpublish that names a set reaches
+the item published for exactly that set and nothing on any other range, from
+any job. One that names none reaches what its own job published, by the
+owner's namespace - not by asking what the range admits, since a publisher
+may leave itself off its own list.
 
 `data->proxy` and `req->proxy` are what the `LOCAL` rule compares, and
 `PMIX_NEW` does not zero its allocation, so both constructors have to
@@ -317,7 +330,9 @@ Standard permits. So `prte_data_server_same_range()` (in `ds_main.c`) tests
 the range word **and** asks whether the stored item falls within the new
 publisher's view of that range (`prte_data_server_check_range`) — which for
 `NAMESPACE`, `LOCAL` and `PROC_LOCAL` is exactly set equality, and is
-trivially true for `SESSION`, `GLOBAL` and `RM`.
+trivially true for `SESSION`, `GLOBAL` and `RM`. A `CUSTOM` range is the set
+its publisher named, and the publisher need not be in it, so there the two
+lists are compared instead (`prte_ds_procs_match()`).
 
 The scan runs in two passes and the order is the point: `count_duplicates()`
 decides, `drop_prior()` acts. A publish that is going to be refused must

@@ -50,6 +50,11 @@ typedef struct {
      * (prte_ds_usage_t). It restricts nobody: a v5.0 DVM serves one user,
      * who is checked when a process connects */
     uint32_t uid;
+    /* the processes a PMIX_RANGE_CUSTOM publication is for, as its
+     * publisher named them (PMIX_EVENT_CUSTOM_RANGE) - in the form
+     * prte_ds_load_procs() leaves a list in */
+    pmix_proc_t *procs;
+    size_t nprocs;
     /* characteristics */
     pmix_data_range_t range;
     pmix_persistence_t persistence;
@@ -107,6 +112,10 @@ typedef struct {
      * them, which is also the Standard's default */
     size_t nwait;
     char **keys;
+    /* the processes a publish or an unpublish on PMIX_RANGE_CUSTOM named,
+     * if it named any - this object's own copy */
+    pmix_proc_t *procs;
+    size_t nprocs;
 } prte_data_req_t;
 PMIX_CLASS_DECLARATION(prte_data_req_t);
 
@@ -189,6 +198,27 @@ PRTE_EXPORT void prte_ds_purge(pmix_proc_t *sender,
  * (see ds_unpublish.c). */
 PRTE_EXPORT pmix_status_t prte_data_server_check_range(prte_data_req_t *req,
                                                        prte_data_object_t *data);
+
+/* Read the processes a custom range is made of from the value of a
+ * PMIX_EVENT_CUSTOM_RANGE directive: a pmix_data_array_t of pmix_proc_t, or
+ * a single PMIX_PROC.  A rank of PMIX_RANK_WILDCARD names every process of
+ * its namespace.  The list is stored sorted, each process in it once, and
+ * none that a wildcard of its namespace already covers - so the same set is
+ * always the same list, however it was given.  *procs is the caller's to
+ * free, and one already there is replaced.  PMIX_ERR_BAD_PARAM for a value
+ * that is not such a list, names nobody, or has an entry that names no
+ * process. */
+PRTE_EXPORT pmix_status_t prte_ds_load_procs(const pmix_value_t *val,
+                                             pmix_proc_t **procs, size_t *nprocs);
+
+/* Is this process on a list prte_ds_load_procs() made? */
+PRTE_EXPORT bool prte_ds_procs_include(const pmix_proc_t *procs, size_t nprocs,
+                                       const pmix_proc_t *proc);
+
+/* Do two lists prte_ds_load_procs() made name the same set?  Two that are
+ * both empty do. */
+PRTE_EXPORT bool prte_ds_procs_match(const pmix_proc_t *a, size_t na,
+                                     const pmix_proc_t *b, size_t nb);
 
 /* Charge an item to its publisher's uid, or recharge one that has shrunk.
  * Measures the item, replaces whatever it was charged before, and adjusts
@@ -324,7 +354,8 @@ PRTE_EXPORT void prte_ds_check_requestor(pmix_proc_t *owner,
 
 /* Would a publication on "range", by the publisher "rq" describes, collide
  * with this stored item?  The range word must match, and the item must fall
- * within the publisher's view of that range.  See ds_main.c. */
+ * within the publisher's view of that range - on PMIX_RANGE_CUSTOM, name
+ * the same processes as rq->procs.  See ds_main.c. */
 PRTE_EXPORT bool prte_data_server_same_range(prte_data_req_t *rq,
                                              prte_data_object_t *data,
                                              pmix_data_range_t range);
